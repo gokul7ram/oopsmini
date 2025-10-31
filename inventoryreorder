@@ -1,0 +1,290 @@
+package model;
+
+import java.io.Serializable;
+
+public class Item implements Serializable {
+    private int id;
+    private String name;
+    private int quantity;
+    private int reorderLevel;
+
+    public Item(int id, String name, int quantity, int reorderLevel) {
+        this.id = id;
+        this.name = name;
+        this.quantity = quantity;
+        this.reorderLevel = reorderLevel;
+    }
+
+    public int getId() {
+        return id;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public int getQuantity() {
+        return quantity;
+    }
+
+    public int getReorderLevel() {
+        return reorderLevel;
+    }
+
+    public void setQuantity(int quantity) {
+        this.quantity = quantity;
+    }
+
+    public boolean needsReorder() {
+        return quantity <= reorderLevel;
+    }
+
+    @Override
+    public String toString() {
+        return id + " | " + name + " | " + quantity + " | " + reorderLevel +
+               " | Reorder: " + (needsReorder() ? "YES" : "NO");
+    }
+}
+
+2️⃣ database/DBConnection.java
+
+package database;
+
+import java.sql.*;
+import java.util.ArrayList;
+
+public class DBConnection {
+    private static Connection conn;
+
+    // Establish connection to MySQL database
+    public static Connection getConnection() {
+        try {
+            if (conn == null || conn.isClosed()) {
+                Class.forName("com.mysql.cj.jdbc.Driver");
+                conn = DriverManager.getConnection(
+                    "jdbc:mysql://localhost:3306/inventorydb",
+                    "root", "" // your password here
+                );
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return conn;
+    }
+
+    // Add new item
+    public static boolean addItem(String name, int qty, int reorder) {
+        boolean success = false;
+        try {
+            Connection con = getConnection();
+            PreparedStatement ps = con.prepareStatement(
+                "INSERT INTO inventory (name, quantity, reorder_level) VALUES (?, ?, ?)"
+            );
+            ps.setString(1, name);
+            ps.setInt(2, qty);
+            ps.setInt(3, reorder);
+            int rows = ps.executeUpdate();
+            success = (rows > 0);
+            ps.close();
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return success;
+    }
+
+    // Get all items
+    public static ArrayList<String> getAllItems() {
+        ArrayList<String> items = new ArrayList<>();
+        try {
+            Connection con = getConnection();
+            Statement st = con.createStatement();
+            ResultSet rs = st.executeQuery("SELECT * FROM inventory");
+            while (rs.next()) {
+                String record = "ID: " + rs.getInt("id") +
+                                " | Name: " + rs.getString("name") +
+                                " | Qty: " + rs.getInt("quantity") +
+                                " | Reorder: " + rs.getInt("reorder_level");
+                items.add(record);
+            }
+            rs.close();
+            st.close();
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return items;
+    }
+}
+
+3️⃣ server/InventoryServer.java
+
+package server;
+
+import java.io.*;
+import java.net.*;
+import java.util.ArrayList;
+import database.DBConnection;
+
+public class InventoryServer {
+    public static void main(String[] args) {
+        try (ServerSocket serverSocket = new ServerSocket(5050)) {
+            System.out.println("Inventory Reordering Server started on port 5050...");
+            while (true) {
+                Socket socket = serverSocket.accept();
+                System.out.println("Client connected!");
+                new ClientHandler(socket).start();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+class ClientHandler extends Thread {
+    private Socket socket;
+    public ClientHandler(Socket socket) { this.socket = socket; }
+
+    public void run() {
+        try (ObjectInputStream in = new ObjectInputStream(socket.getInputStream());
+             ObjectOutputStream out = new ObjectOutputStream(socket.getOutputStream())) {
+
+            String command = (String) in.readObject();
+
+            if (command.equals("ADD")) {
+                String name = (String) in.readObject();
+                int qty = (Integer) in.readObject();
+                int reorder = (Integer) in.readObject();
+                DBConnection.addItem(name, qty, reorder);
+                out.writeObject("Item added successfully!");
+            } 
+            else if (command.equals("VIEW_ALL")) {
+                ArrayList<String> items = DBConnection.getAllItems();
+                out.writeObject(items);
+                out.flush();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+4️⃣ client/InventoryClient.java
+
+package client;
+
+import java.io.*;
+import java.net.*;
+import java.util.List;
+import java.util.ArrayList;
+
+public class InventoryClient {
+    private Socket socket;
+    private ObjectOutputStream out;
+    private ObjectInputStream in;
+
+    public void connect() throws IOException {
+        socket = new Socket("localhost", 5050);
+        out = new ObjectOutputStream(socket.getOutputStream());
+        in = new ObjectInputStream(socket.getInputStream());
+    }
+
+    public String addItem(String name, int qty, int reorder) throws Exception {
+        out.writeObject("ADD");
+        out.writeObject(name);
+        out.writeObject(qty);
+        out.writeObject(reorder);
+        out.flush();
+        return (String) in.readObject();
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<String> getAllItems() {
+        try {
+            out.writeObject("VIEW_ALL");
+            out.flush();
+            return (List<String>) in.readObject();
+        } catch (Exception e) {
+            e.printStackTrace();
+            return new ArrayList<>();
+        }
+    }
+
+    public void close() throws IOException {
+        socket.close();
+    }
+}
+
+5️⃣ ui/InventoryUI.java
+
+package ui;
+
+import javax.swing.*;
+import client.InventoryClient;
+import java.awt.*;
+import java.util.List;
+
+public class InventoryUI extends JFrame {
+    private JTextField nameField, qtyField, reorderField;
+    private JTextArea outputArea;
+    private InventoryClient client;
+
+    public InventoryUI() {
+        setTitle("Inventory Reordering System");
+        setSize(500, 400);
+        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setLayout(new FlowLayout());
+
+        add(new JLabel("Item Name:"));
+        nameField = new JTextField(20);
+        add(nameField);
+
+        add(new JLabel("Quantity:"));
+        qtyField = new JTextField(10);
+        add(qtyField);
+
+        add(new JLabel("Reorder Level:"));
+        reorderField = new JTextField(10);
+        add(reorderField);
+
+        JButton addButton = new JButton("Add Item");
+        JButton viewButton = new JButton("View All Items");
+        outputArea = new JTextArea(10, 40);
+
+        add(addButton);
+        add(viewButton);
+        add(new JScrollPane(outputArea));
+
+        try {
+            client = new InventoryClient();
+            client.connect();
+            outputArea.setText("Connected to Inventory Server.\n");
+        } catch (Exception e) {
+            outputArea.setText("Failed to connect to server.\n");
+        }
+
+        addButton.addActionListener(e -> {
+            try {
+                String msg = client.addItem(
+                    nameField.getText(),
+                    Integer.parseInt(qtyField.getText()),
+                    Integer.parseInt(reorderField.getText())
+                );
+                outputArea.setText(msg);
+            } catch (Exception ex) {
+                outputArea.setText("Error adding item!");
+            }
+        });
+
+        viewButton.addActionListener(e -> {
+            List<String> items = client.getAllItems();
+            outputArea.setText("");
+            for (String i : items) {
+                outputArea.append(i + "\n");
+            }
+        });
+
+        setVisible(true);
+    }
+
+    public static void main(String[] args) {
+        new InventoryUI();
+    }
